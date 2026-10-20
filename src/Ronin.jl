@@ -35,6 +35,7 @@ module Ronin
 
     include("./RoninFeatures.jl")
     include("./RoninConvolutions.jl")
+    include("./dbz_offset.jl")
     include("./Io.jl")
     include("./DecisionTree/DecisionTree.jl")
 
@@ -51,6 +52,7 @@ module Ronin
 
 
     export airborne_ht, prob_groundgate
+    export p3_dbz_offset, apply_p3_dbz_offset!, infer_p3_aircraft
     export calc_avg, calc_std, calc_iso, process_single_file
     export parse_directory, get_num_tasks, get_task_params, remove_validation
     export calculate_features, calculate_features_conv
