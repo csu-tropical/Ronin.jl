@@ -192,7 +192,10 @@ function apply_p3_dbz_offset!(
                 "'$range_name' in file: $file"
             )
 
-        dbz = dbz_var[:]
+        # Read with one Colon per dimension. `dbz_var[:]` would return a
+        # flattened vector, so the range indices would only hit the first ray.
+        all_dims = ntuple(_ -> Colon(), ndims(dbz_var))
+        dbz = dbz_var[all_dims...]
 
         idx = ntuple(
             i -> i == range_axis ? range_indices : Colon(),
@@ -213,7 +216,7 @@ function apply_p3_dbz_offset!(
         end
 
         dbz[idx...] = sub
-        dbz_var[:] = dbz
+        dbz_var[all_dims...] = dbz
 
         # Canonical metadata.
         ds.attrib["ronin_p3_dbz_offset_applied"] = "true"
