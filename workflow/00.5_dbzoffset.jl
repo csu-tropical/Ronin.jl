@@ -1,5 +1,3 @@
-using NCDatasets
-using Dates
 using Printf
 
 # ============================================================
@@ -24,7 +22,7 @@ if !@isdefined(DBZ_OFFSET_FOLDER)
     DBZ_OFFSET_FOLDER = "DATA_DBZOffsetCorrected"
 end
 
-INNER_KM = 5.6
+INNER_KM = Ronin.P3_DBZ_INNER_KM
 
 function root_from_case_path(case_path::String)
     marker = "/DATA/"
@@ -53,28 +51,6 @@ function nc_files(path::String)
     return sort(files)
 end
 
-function range_to_km(r)
-    r_float = Float64.(r)
-
-    # Most CfRadial range variables are in meters.
-    # If values are already small, assume they are km.
-    if maximum(skipmissing(r_float)) > 100.0
-        return r_float ./ 1000.0
-    else
-        return r_float
-    end
-end
-
-function offset_for_case_path(case_path::String)
-    if occursin("/N42/", case_path) || occursin("N42", case_path)
-        return 9.0f0
-    elseif occursin("/N43/", case_path) || occursin("N43", case_path)
-        return 5.0f0
-    else
-        error("Could not determine DBZ offset for CASE_PATH: $case_path")
-    end
-end
-
 function corrected_case_path(case_path::String)
     relpath_from_data = relpath(case_path, SRC_ROOT)
 
@@ -85,52 +61,6 @@ function corrected_case_path(case_path::String)
     return joinpath(DST_ROOT, relpath_from_data)
 end
 
-function correct_file!(file::String, offset_db::Float32)
-    NCDataset(file, "a") do ds
-        if !haskey(ds, "DBZ")
-            @warn "No DBZ field found; skipping" file
-            return false
-        end
-
-        if !haskey(ds, "range")
-            @warn "No range variable found; skipping" file
-            return false
-        end
-
-        dbz = ds["DBZ"]
-        range_vals = ds["range"][:]
-        range_km = range_to_km(range_vals)
-        inner_mask = range_km .<= INNER_KM
-
-        # Keep DBZ as a 2D array.
-        data = dbz[:, :]
-
-        if ndims(data) != 2
-            @warn "DBZ is not 2D; skipping" file size=size(data)
-            return false
-        end
-
-        # Apply offset only inside 5.6 km, matching whichever DBZ dimension is range.
-        if size(data, 1) == length(inner_mask)
-            data[inner_mask, :] .= data[inner_mask, :] .+ offset_db
-        elseif size(data, 2) == length(inner_mask)
-            data[:, inner_mask] .= data[:, inner_mask] .+ offset_db
-        else
-            @warn "Could not match range dimension to DBZ; skipping" file dbz_size=size(data) range_length=length(inner_mask)
-            return false
-        end
-
-        # Write DBZ back as 2D.
-        dbz[:, :] = data
-
-        ds.attrib["ronin_dbz_offset_corrected"] = "true"
-        ds.attrib["ronin_dbz_offset_db"] = string(offset_db)
-        ds.attrib["ronin_dbz_offset_inner_km"] = string(INNER_KM)
-        ds.attrib["ronin_dbz_offset_timestamp_utc"] = string(now(UTC))
-
-        return true
-    end
-end
 
 println()
 println("============================================================")
@@ -148,7 +78,7 @@ grand_corrected = 0
 for case_path in CASE_PATHS
     global grand_total, grand_corrected
 
-    offset_db = offset_for_case_path(case_path)
+    offset_db = Ronin.p3_dbz_offset(case_path)
 
     src_dir = case_path
     dst_dir = corrected_case_path(case_path)
@@ -175,7 +105,11 @@ for case_path in CASE_PATHS
         # Always copy from original DATA so rerunning does not double-apply offset.
         cp(realpath(src_file), dst_file; force=true)
 
-        ok = correct_file!(dst_file, offset_db)
+        ok = Ronin.apply_p3_dbz_offset!(
+            dst_file;
+            aircraft=case_path,
+            inner_km=INNER_KM,
+        )
         corrected += ok ? 1 : 0
 
         if i % 25 == 0 || i == length(files)

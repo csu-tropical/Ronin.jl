@@ -29,6 +29,18 @@ remove_validation
 parse_directory
 ```
 
+## P-3 reflectivity offset
+
+Aircraft-specific DBZ correction for NOAA P-3 tail radar data (default: N42
++9 dBZ, N43 +5 dBZ within 5.6 km). Used by `workflow/00.5_dbzoffset.jl` when
+preparing training data, and by Sparrow before Ronin QC.
+
+```@docs
+apply_p3_dbz_offset!
+p3_dbz_offset
+infer_p3_aircraft
+```
+
 ## Feature calculation — convolution mode
 
 The recommended feature regime: a kernel bank convolved over `conv_variables`.
