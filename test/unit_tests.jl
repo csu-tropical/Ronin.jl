@@ -2715,6 +2715,118 @@ end
 end
 
 ###############################################################################
+# P-3 DBZ offset (src/dbz_offset.jl)
+###############################################################################
+
+# Build a small synthetic CfRadial file with a DBZ field. `range_first=true`
+# matches real P-3 files (Julia dims ("range", "time"), i.e. NetCDF DBZ(time, range)).
+function create_p3_offset_cfrad(path; nrange=12, ntime=6, gate_m=1000.0f0,
+                                range_units="meters", range_first=true)
+    isfile(path) && rm(path)
+    NCDataset(path, "c") do ds
+        defDim(ds, "range", nrange)
+        defDim(ds, "time", ntime)
+        rng = defVar(ds, "range", Float32, ("range",))
+        rng.attrib["units"] = range_units
+        r = Float32.(collect(0:nrange-1) .* gate_m)
+        rng[:] = range_units == "km" ? r ./ 1000f0 : r
+        dims = range_first ? ("range", "time") : ("time", "range")
+        dbz = defVar(ds, "DBZ", Float32, dims; fillvalue = -32768f0)
+        data = Array{Union{Missing,Float32}}(undef, range_first ? (nrange, ntime) : (ntime, nrange))
+        for i in CartesianIndices(data)
+            data[i] = Float32(10 + i[1] + i[2])   # distinct, finite values
+        end
+        # One missing gate inside the inner range on a later ray.
+        range_first ? (data[2, ntime] = missing) : (data[ntime, 2] = missing)
+        dbz[:, :] = data
+    end
+    return path
+end
+
+read_dbz(path) = NCDataset(d -> d["DBZ"][:, :], path)
+
+@testset "P-3 DBZ offset" begin
+    workdir = mktempdir(test_scratchspace)
+
+    @testset "infer_p3_aircraft and p3_dbz_offset" begin
+        @test infer_p3_aircraft("cfrad.20220907_125306_N42RF-TM_AIR.nc") == "N42"
+        @test infer_p3_aircraft("/data/NOAA43/case") == "N43"
+        @test infer_p3_aircraft("2TM181008202817.RAWX94Z") == "N42"
+        @test infer_p3_aircraft("3TS230912124503") == "N43"
+        @test_throws ErrorException infer_p3_aircraft("cfrad.GIV_TDR.nc")
+        @test p3_dbz_offset("x_N42_y") == 9.0
+        @test p3_dbz_offset("x_N43_y") == 5.0
+        @test p3_dbz_offset("x_N42_y"; offsets=Dict("N42" => 7.5)) == 7.5
+        @test_throws ErrorException p3_dbz_offset("x_N43_y"; offsets=Dict("N42" => 7.5))
+    end
+
+    @testset "N42 offset applied to every ray within inner range" begin
+        # Gates at 0..11 km; with inner_km = 5.6 the first 6 gates (0-5 km) are inner.
+        f = create_p3_offset_cfrad(joinpath(workdir, "cfrad.test_N42RF-TM_AIR.nc"))
+        before = read_dbz(f)
+        @test apply_p3_dbz_offset!(f) == true
+        after = read_dbz(f)
+        inner = 1:6; outer = 7:size(before, 1)
+        for t in 1:size(before, 2)          # every ray, not just the first
+            for g in inner
+                ismissing(before[g, t]) && continue
+                @test after[g, t] ≈ before[g, t] + 9.0f0
+            end
+            @test isequal(after[outer, t], before[outer, t])
+        end
+        @test ismissing(after[2, end])      # missing gates stay missing
+        NCDataset(f) do ds
+            @test ds.attrib["ronin_p3_dbz_offset_applied"] == "true"
+            @test ds.attrib["ronin_p3_dbz_offset_aircraft"] == "N42"
+            @test ds.attrib["ronin_p3_dbz_offset_db"] == 9.0
+            @test ds.attrib["ronin_dbz_offset_corrected"] == "true"
+        end
+
+        # A second call must not double-apply the offset.
+        @test apply_p3_dbz_offset!(f) == false
+        @test isequal(read_dbz(f), after)
+    end
+
+    @testset "N43 offset and range in km" begin
+        f = create_p3_offset_cfrad(joinpath(workdir, "cfrad.test_N43RF-TS_AIR.nc"); range_units="km")
+        before = read_dbz(f)
+        apply_p3_dbz_offset!(f)
+        after = read_dbz(f)
+        @test all(after[1, :] .≈ before[1, :] .+ 5.0f0)
+        @test all(after[6, :] .≈ before[6, :] .+ 5.0f0)
+        @test isequal(after[7, :], before[7, :])
+    end
+
+    @testset "DBZ stored as (time, range)" begin
+        f = create_p3_offset_cfrad(joinpath(workdir, "cfrad.test_tr_N42RF-TM_AIR.nc"); range_first=false)
+        before = read_dbz(f)
+        apply_p3_dbz_offset!(f)
+        after = read_dbz(f)
+        @test all(after[:, 1] .≈ before[:, 1] .+ 9.0f0)
+        @test isequal(after[:, 7], before[:, 7])
+    end
+
+    @testset "keywords: aircraft, inner_km, offsets" begin
+        f = create_p3_offset_cfrad(joinpath(workdir, "cfrad.test_noid_AIR.nc"))
+        @test_throws ErrorException apply_p3_dbz_offset!(f)     # aircraft cannot be inferred
+        before = read_dbz(f)
+        apply_p3_dbz_offset!(f; aircraft="N43", inner_km=2.5, offsets=Dict("N43" => 4.0))
+        after = read_dbz(f)
+        # Gates at 0, 1, 2 km (includes the missing gate, which must stay missing).
+        @test isequal(after[1:3, :], before[1:3, :] .+ 4.0f0)
+        @test isequal(after[4:end, :], before[4:end, :])
+    end
+
+    @testset "vector of files" begin
+        fs = [create_p3_offset_cfrad(joinpath(workdir, "cfrad.v$(i)_N42RF-TM_AIR.nc")) for i in 1:3]
+        @test apply_p3_dbz_offset!(fs) == [true, true, true]
+        @test apply_p3_dbz_offset!(fs) == [false, false, false]
+    end
+
+    rm(workdir; recursive=true)
+end
+
+###############################################################################
 # Cleanup
 ###############################################################################
 @testset "Cleanup test scratch space" begin
