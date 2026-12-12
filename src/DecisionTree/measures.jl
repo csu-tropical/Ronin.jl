@@ -40,7 +40,9 @@ function majority_vote(labels::Vector)
     counts = _hist(labels)
     top_vote = labels[1]
     top_count = -1
-    for (k,v) in counts
+    # Fixed key order, so a tied vote is decided the same way on every Julia version.
+    for k in util.stable_order(collect(keys(counts)))
+        v = counts[k]
         if v > top_count
             top_vote = k
             top_count = v
