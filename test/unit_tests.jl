@@ -707,6 +707,47 @@ end
         @test accuracy > 0.85
     end
 
+    @testset "an integer seed trains the same forest on every Julia version" begin
+        # Issue #50: reference values recorded on Julia 1.10.12, 1.12.5 and 1.13.4.
+        # The data use exact integer arithmetic so only the generator matters.
+        DT = Ronin.DecisionTree
+        @test rand(DT.mk_rng(50), UInt64) == 8744646390350530980
+        @test rand(DT.mk_rng(50), 1:1000, 5) == [421, 367, 329, 978, 848]
+
+        n = 400
+        X = Float32[mod(i * (7j + 3) + j * j * i * i, 101) / 101 for i in 1:n, j in 1:4]
+        labels = [(X[i, 1] + X[i, 2] * X[i, 3] > 0.7f0) ⊻ (i % 7 == 0) ? 1 : 0 for i in 1:n]
+        votes(proba) = round.(Int, proba[:, 2] .* 15)
+
+        forest = DT.build_forest(labels, X, 2, 15, 0.7, 4; rng=50)
+        v = votes(DT.apply_forest_proba(forest, X, [0, 1]))
+        @test v[1:20] == [0, 3, 10, 9, 14, 15, 2, 10, 15, 15, 2, 15, 15, 3, 14, 0, 13, 12, 10, 15]
+        @test sum(v) == 3643
+        @test sum(v .* (1:n)) == 732839
+
+        # Same path the training pipeline uses (`rng=50` in `train_model`).
+        model = DT.RandomForestClassifier(n_trees=15, max_depth=4, rng=50)
+        DT.fit!(model, X, labels)
+        @test votes(DT.predict_proba(model, X)) == v
+
+        # An explicit generator is still used as given.
+        rng = MersenneTwister(1)
+        @test DT.mk_rng(rng) === rng
+    end
+
+    @testset "class order and tied votes do not depend on hash order" begin
+        # Set/Dict iteration order changed in Julia 1.13 and used to decide
+        # which class wins a tie.
+        DT = Ronin.DecisionTree
+        @test DT.util.stable_order([1, 0, 1, 0]) == [0, 1]
+        @test DT.util.stable_order([true, false]) == [false, true]
+        @test DT.util.stable_order(["b", "a", "b"]) == ["a", "b"]
+        @test DT.util.stable_order(Any[:b, "a", :b]) == Any[:b, "a"]   # not sortable: first appearance
+        @test DT.majority_vote([1, 0, 1, 0]) == 0
+        @test DT.majority_vote([0, 1, 1, 0]) == 0
+        @test DT.majority_vote([1, 0, 1]) == 1
+    end
+
     @testset "predict_proba" begin
         Random.seed!(42)
         n = 200
@@ -762,7 +803,11 @@ end
         Random.seed!(42)
         n = 200
         X = randn(Float32, n, 5)
-        labels = [x[1] > 0 ? 1 : 0 for x in eachrow(X)]
+        # A three-way interaction cannot be expressed in two levels of splits,
+        # so the depth limit decides how well the training data can be fit.
+        # (A target one split can fit says nothing about depth: both forests
+        # are near 100% and which is ahead depends on the bootstrap draws.)
+        labels = [(x[1] > 0) ⊻ (x[2] > 0) ⊻ (x[3] > 0) ? 1 : 0 for x in eachrow(X)]
 
         # Shallow tree (depth 2) should be less accurate than deep tree
         clf_shallow = Ronin.DecisionTree.RandomForestClassifier(n_trees=10, max_depth=2, rng=42)
@@ -776,8 +821,8 @@ end
         acc_shallow = sum(preds_shallow .== labels) / n
         acc_deep = sum(preds_deep .== labels) / n
 
-        # Deep tree should fit training data at least as well
-        @test acc_deep >= acc_shallow
+        # Deep tree should fit training data better
+        @test acc_deep > acc_shallow
     end
 
     @testset "model save/load roundtrip" begin
@@ -2726,6 +2771,7 @@ function create_p3_offset_cfrad(path; nrange=12, ntime=6, gate_m=1000.0f0,
     NCDataset(path, "c") do ds
         defDim(ds, "range", nrange)
         defDim(ds, "time", ntime)
+        defVar(ds, "time", Float32, ("time",))[:] = Float32.(1:ntime)
         rng = defVar(ds, "range", Float32, ("range",))
         rng.attrib["units"] = range_units
         r = Float32.(collect(0:nrange-1) .* gate_m)
@@ -2744,6 +2790,24 @@ function create_p3_offset_cfrad(path; nrange=12, ntime=6, gate_m=1000.0f0,
 end
 
 read_dbz(path) = NCDataset(d -> d["DBZ"][:, :], path)
+
+# Same layout with DBZ stored as packed Int16 (`scale_factor` / `add_offset`).
+# `data` is (range, time); gates are 1 km apart starting at 0.
+function create_p3_packed_cfrad(path, data; scale, offset)
+    isfile(path) && rm(path)
+    nrange, ntime = size(data)
+    NCDataset(path, "c") do ds
+        defDim(ds, "range", nrange)
+        defDim(ds, "time", ntime)
+        defVar(ds, "time", Float32, ("time",))[:] = Float32.(1:ntime)
+        defVar(ds, "range", Float32, ("range",); attrib=Dict("units" => "meters"))[:] =
+            Float32.(collect(0:nrange-1) .* 1000)
+        dbz = defVar(ds, "DBZ", Int16, ("range", "time"); fillvalue = Int16(-32768),
+                     attrib = Dict("scale_factor" => Float32(scale), "add_offset" => Float32(offset)))
+        dbz[:, :] = data
+    end
+    return path
+end
 
 @testset "P-3 DBZ offset" begin
     workdir = mktempdir(test_scratchspace)
@@ -2821,6 +2885,128 @@ read_dbz(path) = NCDataset(d -> d["DBZ"][:, :], path)
         fs = [create_p3_offset_cfrad(joinpath(workdir, "cfrad.v$(i)_N42RF-TM_AIR.nc")) for i in 1:3]
         @test apply_p3_dbz_offset!(fs) == [true, true, true]
         @test apply_p3_dbz_offset!(fs) == [false, false, false]
+    end
+
+    @testset "aircraft inferred from the file name, not its directory" begin
+        # The directory names both aircraft; only the file name may decide.
+        dir = mkpath(joinpath(workdir, "N42_N43_2022"))
+        f = create_p3_offset_cfrad(joinpath(dir, "cfrad.test_N43RF-TM_AIR.nc"))
+        before = read_dbz(f)
+        @test apply_p3_dbz_offset!(f) == true
+        @test all(read_dbz(f)[1, :] .≈ before[1, :] .+ 5.0f0)
+        @test NCDataset(d -> d.attrib["ronin_p3_dbz_offset_aircraft"], f) == "N43"
+
+        # An explicit `aircraft` may still be a directory path (workflow/00.5_dbzoffset.jl).
+        g = create_p3_offset_cfrad(joinpath(workdir, "cfrad.test_dir_AIR.nc"))
+        before = read_dbz(g)
+        @test apply_p3_dbz_offset!(g; aircraft=joinpath("data", "N43_2022", "case")) == true
+        @test all(read_dbz(g)[1, :] .≈ before[1, :] .+ 5.0f0)
+    end
+
+    @testset "Int16 packed DBZ, offset fits the existing packing" begin
+        data = Float32[10 + r + t for r in 1:12, t in 1:6]
+        f = create_p3_packed_cfrad(joinpath(workdir, "cfrad.pk1_N42RF-TM_AIR.nc"), data;
+                                   scale=0.01, offset=0.0)
+        @test apply_p3_dbz_offset!(f) == true
+        after = read_dbz(f)
+        @test all(isapprox.(after[1:6, :], data[1:6, :] .+ 9.0f0; atol=1e-3))
+        @test all(isapprox.(after[7:end, :], data[7:end, :]; atol=1e-3))
+        NCDataset(f) do ds
+            @test eltype(NCDatasets.variable(ds, "DBZ")) == Int16
+            @test ds["DBZ"].attrib["scale_factor"] ≈ 0.01f0
+            @test ds["DBZ"].attrib["add_offset"] == 0.0f0
+        end
+    end
+
+    @testset "Int16 DBZ packed to the data range is repacked, not clipped" begin
+        # Values span -20..60 dBZ and fill the whole Int16 range, so +9 dB on
+        # the strongest echo cannot be stored with the existing packing.
+        data = Array{Union{Missing,Float32}}(undef, 12, 6)
+        for r in 1:12, t in 1:6
+            data[r, t] = Float32(-20 + 80 * ((r - 1) * 6 + (t - 1)) / 71)
+        end
+        data[1, 1] = 60.0f0       # strongest echo inside the inner range
+        data[12, 6] = -20.0f0     # weakest echo outside it
+        data[2, 6] = missing
+        old_scale = 80 / 65534
+        f = create_p3_packed_cfrad(joinpath(workdir, "cfrad.pk2_N42RF-TM_AIR.nc"), data;
+                                   scale=old_scale, offset=20.0)
+        before = read_dbz(f)
+        @test apply_p3_dbz_offset!(f) == true
+        after = read_dbz(f)
+        new_scale = NCDataset(d -> Float64(d["DBZ"].attrib["scale_factor"]), f)
+        @test new_scale > old_scale
+        @test new_scale < 2 * old_scale            # precision barely changes
+        for r in 1:12, t in 1:6
+            if ismissing(before[r, t])
+                @test ismissing(after[r, t])
+            else
+                expected = before[r, t] + (r <= 6 ? 9.0f0 : 0.0f0)
+                @test isapprox(after[r, t], expected; atol=new_scale)
+            end
+        end
+        @test isapprox(maximum(skipmissing(after)), 69.0f0; atol=new_scale)   # not clipped
+        @test NCDataset(d -> eltype(NCDatasets.variable(d, "DBZ")), f) == Int16
+        @test apply_p3_dbz_offset!(f) == false
+        @test isequal(read_dbz(f), after)
+    end
+
+    @testset "CfRadial 2: every sweep corrected" begin
+        sweeps = [_gen_sweep_data(60, 8, s) for s in (1, 2, 3)]   # gates 150 m .. 9 km
+        f = _write_v2_cfrad(joinpath(workdir, "cfrad.v2_N42RF-TM_AIR.nc"), sweeps)
+        read_sweeps(path) = NCDataset(path) do ds
+            [ds.group["sweep_000$(i)"]["DBZ"][:, :] for i in 1:3]
+        end
+        @test apply_p3_dbz_offset!(f) == true
+        after = read_sweeps(f)
+        for (s, a) in zip(sweeps, after)
+            inner = s.ranges .<= 5600
+            @test any(inner) && !all(inner)
+            @test all(a[inner, :] .≈ s.DBZ[inner, :] .+ 9.0f0)
+            @test isequal(a[.!inner, :], s.DBZ[.!inner, :])
+        end
+        @test NCDataset(d -> d.attrib["ronin_p3_dbz_offset_applied"], f) == "true"
+        @test apply_p3_dbz_offset!(f) == false
+        @test isequal(read_sweeps(f), after)
+    end
+
+    @testset "CfRadial 2: a failing sweep leaves the file untouched" begin
+        sweeps = [_gen_sweep_data(60, 8, s) for s in (1, 2, 3)]
+        dir = mkpath(joinpath(workdir, "partial"))
+        f = _write_v2_cfrad(joinpath(dir, "cfrad.v2bad_N42RF-TM_AIR.nc"), sweeps)
+        NCDataset(f, "a") do ds     # sweep 2 has no usable range
+            ds.group["sweep_0002"]["range"][:] = fill(NaN32, 60)
+        end
+        original = read(f)
+        @test_throws ErrorException apply_p3_dbz_offset!(f)
+        @test read(f) == original
+        @test readdir(dir) == [basename(f)]      # no temporary file left behind
+    end
+
+    @testset "ragged and unsupported layouts are skipped" begin
+        ragged = joinpath(workdir, "cfrad.ragged_N42RF-TM_AIR.nc")
+        NCDataset(ragged, "c") do ds
+            defDim(ds, "time", 4); defDim(ds, "range", 5); defDim(ds, "n_points", 20)
+            defVar(ds, "time", Float32, ("time",))[:] = Float32.(1:4)
+            defVar(ds, "range", Float32, ("range",); attrib=Dict("units" => "meters"))[:] = Float32.(0:1000:4000)
+            defVar(ds, "ray_n_gates", Int32, ("time",))[:] = fill(Int32(5), 4)
+            defVar(ds, "ray_start_index", Int32, ("time",))[:] = Int32.(0:5:15)
+            defVar(ds, "DBZ", Float32, ("n_points",))[:] = Float32.(1:20)
+        end
+        unsupported = joinpath(workdir, "cfrad.norange_N42RF-TM_AIR.nc")
+        NCDataset(unsupported, "c") do ds
+            defDim(ds, "time", 4); defDim(ds, "gate", 5)
+            defVar(ds, "time", Float32, ("time",))[:] = Float32.(1:4)
+            defVar(ds, "DBZ", Float32, ("gate", "time"))[:, :] = ones(Float32, 5, 4)
+        end
+        for f in (ragged, unsupported)
+            original = read(f)
+            @test apply_p3_dbz_offset!(f) == false
+            @test read(f) == original
+        end
+        # One unsupported file does not stop the rest of a batch.
+        good = create_p3_offset_cfrad(joinpath(workdir, "cfrad.batch_N42RF-TM_AIR.nc"))
+        @test apply_p3_dbz_offset!([ragged, good, unsupported]) == [false, true, false]
     end
 
     rm(workdir; recursive=true)
