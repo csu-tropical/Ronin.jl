@@ -33,7 +33,10 @@ parse_directory
 
 Aircraft-specific DBZ correction for NOAA P-3 tail radar data (default: N42
 +9 dBZ, N43 +5 dBZ within 5.6 km). Used by `workflow/00.5_dbzoffset.jl` when
-preparing training data, and by Sparrow before Ronin QC.
+preparing training data, and by Sparrow before Ronin QC. It handles the same
+file layouts as `composite_QC`: flat CfRadial 1 files and CfRadial 2 files
+(every sweep is corrected). Ragged-array and other unsupported files are
+skipped with a warning.
 
 ```@docs
 apply_p3_dbz_offset!
