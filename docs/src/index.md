@@ -44,6 +44,8 @@ Point](entrypoints.md) if you are integrating Ronin into your own driver.
 - **Reproducible training across Julia versions.** Seeded training now uses
   StableRNGs, so models trained with 1.3.0 differ from 1.2.x models trained
   from the same seed. Existing model files load and predict as before.
+- **Features no longer depend on the CPU.** Gaussian convolution features
+  and some valid-fraction features change in the last digits.
 - The `Images` dependency is gone.
 
 See `CHANGELOG.md` for the full list.

@@ -135,6 +135,17 @@ function masked_conv_skipped_combos(kernel_types::Vector{String}, kernel_sizes::
     return skipped
 end
 
+# Sum in a fixed left-to-right order. `sum` on an array may group its additions
+# by the CPU's vector width, so its Float32 result can differ by an ULP from
+# one machine to the next (issue #51). A plain loop is never regrouped.
+function _ordered_sum(a)
+    s = zero(eltype(a))
+    for x in a
+        s += x
+    end
+    return s
+end
+
 """
     _gaussian_kernel(k::Int; sigma=nothing)
 
@@ -151,7 +162,7 @@ function _gaussian_kernel(k::Int; sigma=nothing)
         dy = j - center
         w[i, j] = Float32(exp(-(dx^2 + dy^2) / (2 * sigma^2)))
     end
-    w ./= sum(w)
+    w ./= _ordered_sum(w)
     return w
 end
 
@@ -197,7 +208,9 @@ function masked_convolve(data::Matrix{Float32}, kernel::Matrix{Float32}, valid::
     # `total_abs_weight` is the sum over the full kernel footprint and is
     # independent of gate position (the abs weight is added for every kernel
     # tap regardless of bounds/mask), so hoist it out of the hot loop.
-    total_abs_weight = sum(abs_kernel)
+    # Summed in the same order as `weight_sum` below, so a gate with every
+    # neighbour valid has a valid fraction of exactly 1 on every machine.
+    total_abs_weight = _ordered_sum(abs_kernel)
 
     @inbounds for j in 1:ncols, i in 1:nrows
         if !valid[i, j]

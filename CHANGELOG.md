@@ -60,6 +60,17 @@ Includes the changes from 1.2.1, which was never registered.
 - `apply_p3_dbz_offset!` replaces the file only after every sweep is
   corrected, so a failure cannot leave a partly corrected, unmarked file.
 - The P-3 offset was applied to the first ray only. (#52)
+- **Convolution features no longer depend on the CPU.** (#51) The Gaussian
+  kernels were normalised with `sum` on a Float32 array, which may group
+  its additions by the CPU's vector width, so the weights differed by one
+  unit in the last place between machines (and between Julia versions).
+  The full-footprint weight behind the `_vfrac` features had the same
+  problem. Both now use a fixed-order sum. **Gaussian features and some
+  `_vfrac` features change in the last digits** (about 1e-6 for
+  reflectivity): on which machines depends on how each one summed before.
+  A gate with every neighbour valid now has a valid fraction of exactly 1.
+  Existing models still work; on a benchmark set, 0.1% of gates changed
+  probability and about 1 in 100,000 crossed the 0.5 threshold.
 
 ## [1.2.0] - 2026
 

@@ -1238,6 +1238,33 @@ end
         @test isapprox(g[1, 3], g[5, 3], atol=1e-6)
     end
 
+    @testset "kernel normalisation does not depend on the CPU (issue #51)" begin
+        # `sum` on a Float32 array may group its additions by the CPU's vector
+        # width, so a kernel normalised with it differed by an ULP between
+        # machines. The weights must come from a fixed left-to-right sum.
+        for k in (3, 5, 7, 9)
+            sigma = (k - 1) / 4.0; center = (k + 1) / 2.0
+            w = Float32[Float32(exp(-((i - center)^2 + (j - center)^2) / (2 * sigma^2))) for i in 1:k, j in 1:k]
+            @test Ronin._gaussian_kernel(k) == w ./ foldl(+, vec(w))
+        end
+        # Bit patterns recorded on Julia 1.10.12, 1.12.5 and 1.13.4.
+        # (Sum of the weights' bit patterns; an xor cancels in a symmetric kernel.)
+        checksum(k) = sum(UInt64.(reinterpret(UInt32, vec(Ronin._gaussian_kernel(k)))))
+        @test checksum.((3, 5, 7, 9)) ==
+              (0x0000000226b4a00a, 0x00000005edc5bbf6, 0x0000000b8b130bcc, 0x00000012fa1fe37c)
+
+        # With every neighbour valid, the valid fraction is exactly 1: the
+        # full-footprint weight must be summed in the same order as the
+        # per-gate weight.
+        data = Float32[sin(0.3f0 * i) + 0.1f0 * j for i in 1:30, j in 1:30]
+        valid = trues(30, 30)
+        for kern in Ronin.build_kernel_bank([3, 5, 7, 9])
+            h = size(kern.weights, 1) ÷ 2
+            _, vfrac = Ronin.masked_convolve(data, kern.weights, valid)
+            @test all(==(1.0f0), vfrac[1+h:end-h, 1+h:end-h])
+        end
+    end
+
     @testset "masked_convolve - uniform data" begin
         # Uniform data with mean kernel should return the same value everywhere (interior)
         data = fill(5.0f0, 7, 7)
