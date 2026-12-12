@@ -233,7 +233,7 @@ function build_forest(
 
     # Create per-tree RNGs seeded from the base RNG to avoid race conditions
     # when build_forest runs multi-threaded
-    tree_rngs = [Random.MersenneTwister(rand(base_rng, UInt64)) for _ in 1:n_trees]
+    tree_rngs = [StableRNG(rand(base_rng, UInt64)) for _ in 1:n_trees]
 
     # Build trees in batches to limit peak memory from concurrent bootstrap copies.
     # Each bootstrap sample is ~partial_sampling * n_features * sizeof(S) bytes;

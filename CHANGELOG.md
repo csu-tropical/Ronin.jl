@@ -2,6 +2,65 @@
 
 All notable changes to Ronin.jl. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-12
+
+Includes the changes from 1.2.1, which was never registered.
+
+### Added
+
+- **P-3 reflectivity offset.** `apply_p3_dbz_offset!`, `p3_dbz_offset` and
+  `infer_p3_aircraft` apply the NOAA P-3 tail-radar DBZ correction (default
+  N42 +9 dB, N43 +5 dB, within 5.6 km) to CfRadial files in place. A corrected
+  file is marked and is not corrected twice. The defaults are available as
+  `Ronin.P3_DBZ_INNER_KM` and `Ronin.DEFAULT_P3_DBZ_OFFSETS`. (#52)
+- **Offset on every layout `composite_QC` handles.** CfRadial 2 files have
+  every `/sweep_NNNN` group corrected. Ragged-array (`n_points`) files and
+  other unsupported layouts are skipped with a warning and return `false`
+  instead of raising an error.
+- **`workflow/00.5_dbzoffset.jl`**, an optional preprocessing step that
+  writes offset-corrected copies of the training data. (#49)
+- **`load_model` is exported.** (#46)
+
+### Changed
+
+- **Seeded training uses StableRNGs.** An integer seed (the pipeline uses
+  `rng=50`) now creates a `StableRNG` instead of a `MersenneTwister`, for
+  the forest and for each tree. The same seed and data now train the same
+  model on every Julia version; with `MersenneTwister` the result changed
+  between Julia 1.10 and 1.12 (#50). **Models trained with 1.3.0 differ from
+  models trained with 1.2.x from the same seed.** Existing model files load
+  and predict exactly as before. An `AbstractRNG` passed explicitly is still
+  used as given. The validation-file pick and permutation importance still
+  draw from the unseeded global generator.
+- **Class order no longer follows hash order.** The forest took its class
+  order from iterating a `Set`, and broke tied votes by iterating a `Dict`.
+  Julia 1.13 changed hash order, which flipped the label of leaves with equal
+  class counts. Classes are now sorted. For `0`/`1` and `Bool` labels this is
+  the order Julia 1.10 to 1.12 already produced, so nothing changes there;
+  on Julia 1.13 training now matches the earlier versions. (#50)
+- `apply_p3_dbz_offset!` infers the aircraft from the file name only when
+  `aircraft` is omitted. A directory such as `N42_N43_2022` no longer
+  decides it. An explicit `aircraft` may still be a path.
+- Compat widened: CategoricalArrays `0.10, 1` and MLJ `0.20` to `0.23`;
+  ScikitLearnBase narrowed to `0.5`. (#47)
+- Added `[compat]` entries for `Dates` and `StableRNGs`.
+
+### Removed
+
+- **`Images` dependency.** Nothing in Ronin used it; the window functions
+  come from `ImageFiltering`. This also removes the ImageMagick errors
+  printed when loading Ronin on Julia 1.13.
+
+### Fixed
+
+- `apply_p3_dbz_offset!` no longer throws `InexactError` when `DBZ` is
+  stored as scaled integers that cannot hold the corrected values. The
+  variable is repacked (`scale_factor` / `add_offset` recomputed) and nothing
+  is clipped. Packing that already fits is left unchanged.
+- `apply_p3_dbz_offset!` replaces the file only after every sweep is
+  corrected, so a failure cannot leave a partly corrected, unmarked file.
+- The P-3 offset was applied to the first ray only. (#52)
+
 ## [1.2.0] - 2026
 
 First Julia General Registry release. Project.toml had been at `0.1.1` while
@@ -106,4 +165,5 @@ The following v1.1.0 names continue to work but emit `Base.depwarn`:
   the v1.1.0 deprecation shims. **741 assertions, 14 testsets, 0
   failures** locally and in CI on Julia 1.10 and 1.11.
 
+[1.3.0]: https://github.com/csu-tropical/Ronin.jl/releases/tag/v1.3.0
 [1.2.0]: https://github.com/csu-tropical/Ronin.jl/releases/tag/v1.2.0

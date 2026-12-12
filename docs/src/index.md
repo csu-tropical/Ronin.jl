@@ -37,6 +37,17 @@ See the [Workflow Guide](workflow.md) for the full pipeline, the
 [Concepts](concepts.md) page for the mental model, and [Choosing a QC Entry
 Point](entrypoints.md) if you are integrating Ronin into your own driver.
 
+## What changed in 1.3.0
+
+- **P-3 reflectivity offset** (`apply_p3_dbz_offset!`) for NOAA P-3 tail-radar
+  files, on the same CfRadial 1 and CfRadial 2 layouts as `composite_QC`.
+- **Reproducible training across Julia versions.** Seeded training now uses
+  StableRNGs, so models trained with 1.3.0 differ from 1.2.x models trained
+  from the same seed. Existing model files load and predict as before.
+- The `Images` dependency is gone.
+
+See `CHANGELOG.md` for the full list.
+
 ## What changed in 1.2.0
 
 Version 1.2.0 is the first Julia General Registry release. The documentation

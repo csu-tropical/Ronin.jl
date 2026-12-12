@@ -42,7 +42,6 @@ module Ronin
 
     using ImageFiltering
     using Statistics
-    using Images
     using Missings
     using HDF5
     using MLJ, MLJLinearModels, CategoricalArrays
