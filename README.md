@@ -51,7 +51,7 @@ reload it via `Ronin.load_config(path)` without re-executing the workflow.
 ___
 # Acknowledgments
 
-Much of the data used to train the models in this repository is the product of arduous manual editing of radar scans. ELDORA data is provided by the authors of [Bell, Lee, Wolff, & Cai 2013](https://journals.ametsoc.org/view/journals/apme/52/11/jamc-d-12-0283.1.xml?tab_body=fulltext-display). NOAA P3 TDR Data is courtsey of Dr. Paul Reasor, Dr. John Gamache, and Kelly Neighbour. As mentioned above, the code is adapted from the original work of Dr. Alex DesRosiers.
+This code development is supported by NOAA awards NA23OAR4590408 and NA25OARX459C0230. Much of the data used to train the models in this repository is the product of arduous manual editing of radar scans. ELDORA data is provided by the authors of [Bell, Lee, Wolff, & Cai 2013](https://journals.ametsoc.org/view/journals/apme/52/11/jamc-d-12-0283.1.xml?tab_body=fulltext-display). NOAA P3 TDR Data is courtesy of Dr. Paul Reasor, Dr. John Gamache, and Kelly Neighbour. The code is adapted from the original Python version written by Dr. Alex DesRosiers. Parts of this code base were generated using Claude LLM generative AI.
 ___
 # Developing from source
 ## Setting up the environment (CSU)
