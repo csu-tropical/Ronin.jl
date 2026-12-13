@@ -6,6 +6,7 @@ import Base: length, show
 using DelimitedFiles
 using LinearAlgebra
 using Random
+using StableRNGs: StableRNG
 using Statistics
 
 export Leaf, Node, Ensemble, print_tree, depth, build_stump, build_tree,
@@ -49,7 +50,10 @@ is_leaf(n::Node) = false
 
 # make a Random Number Generator object
 mk_rng(rng::Random.AbstractRNG) = rng
-mk_rng(seed::T) where T <: Integer = Random.MersenneTwister(seed)
+# An integer seed gives a StableRNG, whose stream is the same on every Julia
+# version. Base generators such as MersenneTwister do not guarantee that, so
+# the same seed could train a different forest after a Julia upgrade.
+mk_rng(seed::T) where T <: Integer = StableRNG(seed)
 
 ##############################
 ########## Includes ##########

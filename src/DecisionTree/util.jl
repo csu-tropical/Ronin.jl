@@ -19,12 +19,23 @@ module util
         return list, _Y
     end
 
-    function assign(Y :: Vector{T}) where T
-        set = Set{T}()
-        for y in Y
-            push!(set, y)
+    # Values in an order that does not depend on the Julia version: sorted
+    # when they can be compared, otherwise in order of first appearance.
+    # Iterating a Set or Dict is not such an order (it follows the hash
+    # function, which changed in Julia 1.13), and the order decides which
+    # class wins a tie.
+    function stable_order(values)
+        list = unique(values)
+        try
+            sort!(list)
+        catch e
+            e isa MethodError || rethrow()
         end
-        list = collect(set)
+        return list
+    end
+
+    function assign(Y :: Vector{T}) where T
+        list = stable_order(Y)
         return assign(Y, list)
     end
 
