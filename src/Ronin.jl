@@ -66,6 +66,7 @@ module Ronin
     export load_model, load_model_with_metadata, inspect_model_configuration
     export compute_importance, generate_pass_masks, met_prob_histogram
     export save_config, load_config, migrate_model_config
+    export slim_model, slim_model_file
 
     """
         load_model(path::String, task_mode::String)
@@ -97,6 +98,47 @@ module Ronin
         else
             return data
         end
+    end
+
+    """
+        slim_model(model)
+
+    A copy of a trained random forest (`RandomForestClassifier` or `Ensemble`)
+    without the training labels kept in its leaves.
+
+    Every leaf of a trained tree stores the label of each training sample that
+    reached it. Prediction (`predict`, `predict_proba`, and so `composite_QC`
+    and `composite_prediction`) reads only the leaf's majority class, so for a
+    model that is deployed rather than studied the stored labels are dead
+    weight: usually most of the model file and of the memory it takes once
+    loaded. The slim copy gives identical predictions. `model` is not modified.
+
+    Keep the full model for anything that inspects the leaves
+    (`DecisionTree.print_tree`, `DecisionTree.apply_tree_proba`, pruning).
+    """
+    slim_model(model::Union{DecisionTree.RandomForestClassifier, DecisionTree.Ensemble}) = DecisionTree.slim(model)
+
+    """
+        slim_model_file(src, dst)
+
+    Read the model file `src`, slim its model with [`slim_model`](@ref) and
+    write the result to `dst`, keeping every other entry (selected features,
+    convolution settings, ...) as it is. Both layouts `load_model` reads are
+    accepted and preserved. Returns `dst`. `src` and `dst` must differ.
+
+    Model paths recorded in a `ModelConfig` are not changed; point
+    `config.model_output_paths` at the slim files to use them.
+    """
+    function slim_model_file(src::AbstractString, dst::AbstractString)
+        abspath(src) == abspath(dst) && throw(ArgumentError("Refusing to overwrite the source model $src"))
+        data = JLD2.load(src)
+        key = haskey(data, "model") ? "model" :
+              haskey(data, "single_stored_object") ? "single_stored_object" :
+              error("$src holds no model (no `model` or `single_stored_object` entry)")
+        data[key] = slim_model(data[key])
+        mkpath(dirname(abspath(dst)))
+        JLD2.save(dst, data)
+        return dst
     end
 
     """

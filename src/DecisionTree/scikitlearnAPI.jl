@@ -233,8 +233,18 @@ function fit!(rf::RandomForestClassifier, X::Matrix, y::Vector, weights=nothing;
     rf
 end
 
-predict_proba(rf::RandomForestClassifier, X) =
-    apply_forest_proba(rf.ensemble, X, rf.classes)
+# `max_threads` (matrix input only) limits the threads used; see `apply_forest_proba`.
+predict_proba(rf::RandomForestClassifier, X; kwargs...) =
+    apply_forest_proba(rf.ensemble, X, rf.classes; kwargs...)
+
+function slim(rf::RandomForestClassifier)
+    rf.ensemble === nothing && throw(ArgumentError("The model has not been trained"))
+    return RandomForestClassifier(;
+        n_subfeatures = rf.n_subfeatures, n_trees = rf.n_trees, partial_sampling = rf.partial_sampling,
+        max_depth = rf.max_depth, min_samples_leaf = rf.min_samples_leaf,
+        min_samples_split = rf.min_samples_split, min_purity_increase = rf.min_purity_increase,
+        rng = rf.rng, ensemble = slim(rf.ensemble), classes = rf.classes)
+end
 
 predict(rf::RandomForestClassifier, X) = apply_forest(rf.ensemble, X)
 

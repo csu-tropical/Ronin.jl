@@ -299,9 +299,86 @@ function apply_forest_proba(forest::Ensemble{S, T}, features::Union{Vector{S}, S
     return compute_probabilities(labels, votes)
 end
 
-apply_forest_proba(forest::Ensemble{S, T}, features::Matrix{S}, labels) where {S, T} =
-    stack_function_results(row->apply_forest_proba(forest, row, labels),
-                           features)
+# Fewer rows than this per task are not worth a task of their own.
+const PROBA_MIN_ROWS_PER_TASK = 256
+
+"""    apply_forest_proba(forest::Ensemble, features::Matrix, col_labels::Vector; max_threads=Threads.nthreads())
+
+Matrix form: one row of probabilities per row of `features`. Rows are divided
+among up to `max_threads` tasks (never more than `Threads.nthreads()`); the
+result is the same for any number of threads. """
+function apply_forest_proba(forest::Ensemble{S, T}, features::Matrix{S}, labels;
+                            max_threads::Int = Threads.nthreads()) where {S, T}
+    n_rows = size(features, 1)
+    out = zeros(Float64, n_rows, length(labels))
+    n_tasks = max(1, min(max_threads, Threads.nthreads(), n_rows ÷ PROBA_MIN_ROWS_PER_TASK))
+    if n_tasks == 1
+        _forest_proba_rows!(out, forest.trees, features, labels, 1:n_rows)
+    else
+        bounds = round.(Int, range(0, n_rows; length = n_tasks + 1))
+        tasks = map(1:n_tasks) do k
+            rows = (bounds[k] + 1):bounds[k + 1]
+            Threads.@spawn _forest_proba_rows!(out, forest.trees, features, labels, rows)
+        end
+        # Wait for every task, then raise the first error as the caller would
+        # see it from the single-threaded path (not wrapped in a task failure).
+        failure = nothing
+        for task in tasks
+            try
+                wait(task)
+            catch err
+                failure === nothing && (failure = err isa TaskFailedException ? err.task.exception : err)
+            end
+        end
+        failure === nothing || throw(failure)
+    end
+    return out
+end
+
+# Fill `out[i, :]` for `i` in `rows` with the share of trees voting for each
+# label. Works on the feature matrix in place: nothing is allocated per row.
+function _forest_proba_rows!(out::Matrix{Float64}, trees::Vector, features::Matrix{S},
+                             labels, rows) where {S}
+    n_trees = Float64(length(trees))
+    n_labels = length(labels)
+    for i in rows
+        for tree in trees
+            out[i, _label_column(labels, _apply_tree_row(tree, features, i))] += 1.0
+        end
+        for k in 1:n_labels
+            out[i, k] /= n_trees
+        end
+    end
+    return out
+end
+
+# The majority label of the leaf that row `i` of `features` reaches.
+function _apply_tree_row(tree::LeafOrNode{S, T}, features::Matrix{S}, i::Int) where {S, T}
+    node = tree
+    while node isa Node{S, T}
+        node = features[i, node.featid] < node.featval ? node.left : node.right
+    end
+    return node.majority
+end
+
+# Column of `label` in the output. A scan beats a hash for the handful of
+# classes a classifier has.
+function _label_column(labels, label)
+    for k in eachindex(labels)
+        isequal(labels[k], label) && return k
+    end
+    throw(KeyError(label))
+end
+
+"""    slim(tree_or_forest)
+
+A copy without the training labels stored in each leaf (`Leaf.values`).
+`apply_tree`, `apply_forest` and `apply_forest_proba` give the same results on
+the copy. `apply_tree_proba`, `prune_tree` and `print_tree` read the stored
+labels and need the original. """
+slim(leaf::Leaf{T}) where {T} = Leaf{T}(leaf.majority, T[])
+slim(node::Node{S, T}) where {S, T} = Node{S, T}(node.featid, node.featval, slim(node.left), slim(node.right))
+slim(forest::Ensemble{S, T}) where {S, T} = Ensemble{S, T}(LeafOrNode{S, T}[slim(t) for t in forest.trees])
 
 function build_adaboost_stumps(
         labels       :: Vector{T},
