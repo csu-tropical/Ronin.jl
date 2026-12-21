@@ -37,6 +37,17 @@ See the [Workflow Guide](workflow.md) for the full pipeline, the
 [Concepts](concepts.md) page for the mental model, and [Choosing a QC Entry
 Point](entrypoints.md) if you are integrating Ronin into your own driver.
 
+## What changed in 1.4.0
+
+- **Threaded inference.** `composite_QC` computes convolution features and
+  random-forest probabilities on the threads Julia was started with
+  (`julia -t N`). Results are the same for any number of threads.
+- **Slim models** (`slim_model`, `slim_model_file`) drop the training labels
+  stored in every leaf, which prediction does not read. Model files and the
+  memory to hold them are several times smaller, with identical QC output.
+
+See `CHANGELOG.md` for the full list.
+
 ## What changed in 1.3.0
 
 - **P-3 reflectivity offset** (`apply_p3_dbz_offset!`) for NOAA P-3 tail-radar

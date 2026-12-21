@@ -2,7 +2,7 @@
 
 All notable changes to Ronin.jl. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## [1.4.0] - 2026-12-21
 
 ### Added
 
@@ -200,5 +200,6 @@ The following v1.1.0 names continue to work but emit `Base.depwarn`:
   the v1.1.0 deprecation shims. **741 assertions, 14 testsets, 0
   failures** locally and in CI on Julia 1.10 and 1.11.
 
+[1.4.0]: https://github.com/csu-tropical/Ronin.jl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/csu-tropical/Ronin.jl/releases/tag/v1.3.0
 [1.2.0]: https://github.com/csu-tropical/Ronin.jl/releases/tag/v1.2.0
