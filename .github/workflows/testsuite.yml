@@ -30,3 +30,6 @@ jobs:
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
+        env:
+          # More than one thread, so the threaded inference paths are tested
+          JULIA_NUM_THREADS: 2
