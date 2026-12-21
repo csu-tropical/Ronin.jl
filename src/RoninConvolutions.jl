@@ -317,6 +317,19 @@ function load_conv_variable(cfrad, varname::AbstractString, valid_mask::Abstract
     end
 end
 
+# A convolution variable as a Float32 matrix, with missing/NaN replaced by 0
+# (those gates are masked out by the valid mask).
+function _conv_variable_f32(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
+    nrows, ncols = size(valid_mask)
+    raw_data = load_conv_variable(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
+    data_f32 = Matrix{Float32}(undef, nrows, ncols)
+    for j in 1:ncols, i in 1:nrows
+        v = raw_data[i, j]
+        data_f32[i, j] = (ismissing(v) || (v isa AbstractFloat && isnan(v))) ? 0.0f0 : Float32(v)
+    end
+    return data_f32
+end
+
 """
     compute_convolution_features(cfrad, conv_variables::Vector{String},
                                   kernel_bank::Vector{ConvolutionKernel},
@@ -331,6 +344,9 @@ For each variable in `conv_variables` x each kernel in `kernel_bank`, produces 2
 
 Additionally appends scalar (non-convolved) physical features: AHT, ELV, RNG, NRG.
 
+The convolutions run on up to `max_threads` threads (default: all the threads
+Julia was started with). The result does not depend on the number of threads.
+
 Returns `(X::Matrix{Float32}, feature_names::Vector{String})` where X is
 (num_range * num_time) x num_features, with FILL_VAL for invalid gates.
 """
@@ -341,7 +357,8 @@ function compute_convolution_features(cfrad, conv_variables::Vector{String},
                                        masked_conv_variables::Vector{String} = String[],
                                        masked_conv_kernel_bank::Vector{ConvolutionKernel} = ConvolutionKernel[],
                                        masked_conv_threshold::Float32 = 0.1f0,
-                                       met_prob_mask::Union{Nothing, AbstractMatrix{Bool}} = nothing)
+                                       met_prob_mask::Union{Nothing, AbstractMatrix{Bool}} = nothing,
+                                       max_threads::Int = Threads.nthreads())
 
     nrows, ncols = size(valid_mask)
     ngates = nrows * ncols
@@ -357,27 +374,20 @@ function compute_convolution_features(cfrad, conv_variables::Vector{String},
 
     col = 1
 
-    for varname in conv_variables
-        # Load or compute the variable data
-        raw_data = load_conv_variable(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
+    # Reading the variables touches the NetCDF file, so that is done here, in
+    # order, on the calling task. The convolutions themselves are independent
+    # of one another (each fills its own two columns of X) and are run
+    # afterwards, on several threads when there are any.
+    jobs = Tuple{Matrix{Float32}, Matrix{Float32}, AbstractMatrix{Bool}, Int}[]
 
-        # Convert to Float32 matrix, replacing missing/NaN with 0 (masked out by valid_mask)
-        data_f32 = Matrix{Float32}(undef, nrows, ncols)
-        for j in 1:ncols, i in 1:nrows
-            v = raw_data[i, j]
-            data_f32[i, j] = (ismissing(v) || (v isa AbstractFloat && isnan(v))) ? 0.0f0 : Float32(v)
-        end
+    for varname in conv_variables
+        data_f32 = _conv_variable_f32(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
 
         for kern in kernel_bank
-            conv_result, vfrac = masked_convolve(data_f32, kern.weights, valid_mask)
-
-            X[:, col] = conv_result[:]
+            push!(jobs, (data_f32, kern.weights, valid_mask, col))
             feature_names[col] = "$(varname)_$(kern.name)"
-            col += 1
-
-            X[:, col] = vfrac[:]
-            feature_names[col] = "$(varname)_$(kern.name)_vfrac"
-            col += 1
+            feature_names[col + 1] = "$(varname)_$(kern.name)_vfrac"
+            col += 2
         end
     end
 
@@ -387,25 +397,35 @@ function compute_convolution_features(cfrad, conv_variables::Vector{String},
         thresh_str = string(masked_conv_threshold)
 
         for varname in masked_conv_variables
-            raw_data = load_conv_variable(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
-
-            data_f32 = Matrix{Float32}(undef, nrows, ncols)
-            for j in 1:ncols, i in 1:nrows
-                v = raw_data[i, j]
-                data_f32[i, j] = (ismissing(v) || (v isa AbstractFloat && isnan(v))) ? 0.0f0 : Float32(v)
-            end
+            data_f32 = _conv_variable_f32(cfrad, varname, valid_mask, SIG_QUALITY_VAR)
 
             for kern in masked_conv_kernel_bank
-                conv_result, vfrac = masked_convolve(data_f32, kern.weights, valid_mask;
-                                                      neighbor_mask=masked_valid)
-
-                X[:, col] = conv_result[:]
+                push!(jobs, (data_f32, kern.weights, masked_valid, col))
                 feature_names[col] = "$(varname)_masked_$(thresh_str)_$(kern.name)"
-                col += 1
+                feature_names[col + 1] = "$(varname)_masked_$(thresh_str)_$(kern.name)_vfrac"
+                col += 2
+            end
+        end
+    end
 
-                X[:, col] = vfrac[:]
-                feature_names[col] = "$(varname)_masked_$(thresh_str)_$(kern.name)_vfrac"
-                col += 1
+    function run_job(job)
+        data_f32, weights, neighbor_mask, c = job
+        conv_result, vfrac = masked_convolve(data_f32, weights, valid_mask; neighbor_mask=neighbor_mask)
+        copyto!(view(X, :, c), conv_result)
+        copyto!(view(X, :, c + 1), vfrac)
+        return nothing
+    end
+
+    n_tasks = max(1, min(max_threads, Threads.nthreads(), length(jobs)))
+    if n_tasks == 1
+        foreach(run_job, jobs)
+    else
+        next_job = Threads.Atomic{Int}(1)
+        @sync for _ in 1:n_tasks
+            Threads.@spawn while true
+                k = Threads.atomic_add!(next_job, 1)
+                k > length(jobs) && break
+                run_job(jobs[k])
             end
         end
     end

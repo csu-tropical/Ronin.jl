@@ -2,6 +2,30 @@
 
 All notable changes to Ronin.jl. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- **`slim_model` and `slim_model_file`.** A trained forest keeps, in every
+  leaf, the label of each training sample that reached it; prediction reads
+  only the leaf's majority class. `slim_model` returns a copy without the
+  stored labels and `slim_model_file` rewrites a model file that way. Output of
+  `composite_QC` is identical. For a two-pass airborne model the files went
+  from 8.2 GB to 1.2 GB and the memory to hold them from about 11 GB to 4 GB.
+  Keep the full model for `print_tree`, `apply_tree_proba` and pruning.
+
+### Changed
+
+- **Inference uses the threads Julia was started with.** The convolution
+  features of a sweep (`compute_convolution_features`) and random-forest
+  probabilities (`predict_proba` / `apply_forest_proba` on a matrix) are now
+  computed on all available threads; both take `max_threads` to limit that.
+  Results are bit-for-bit the same for any number of threads. `composite_QC`
+  on one airborne sweep went from 9.0 s to 3.4 s with 4 threads and 2.6 s
+  with 8.
+- `apply_forest_proba` on a matrix no longer allocates per row, and returns a
+  `0 x n_labels` matrix for an empty input instead of raising an error.
+
 ## [1.3.0] - 2026-12-12
 
 Includes the changes from 1.2.1, which was never registered.

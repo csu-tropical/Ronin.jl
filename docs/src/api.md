@@ -138,6 +138,8 @@ characterize_misclassified_gates
 inspect_model_configuration
 load_model
 load_model_with_metadata
+slim_model
+slim_model_file
 ```
 
 ## Utilities

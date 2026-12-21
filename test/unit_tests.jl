@@ -852,6 +852,96 @@ end
         cm = Ronin.DecisionTree.confusion_matrix(actual, predicted)
         @test cm.accuracy ≈ 4 / 6
     end
+
+    @testset "apply_forest_proba on a matrix equals the row-by-row result" begin
+        DT = Ronin.DecisionTree
+        n = 600
+        X = Float32[mod(i * (7j + 3) + j * j * i * i, 101) / 101 for i in 1:n, j in 1:4]
+        labels = [(X[i, 1] + X[i, 2] * X[i, 3] > 0.7f0) ⊻ (i % 7 == 0) ? 1 : 0 for i in 1:n]
+        forest = DT.build_forest(labels, X, 2, 21, 0.7, 6; rng=50)
+        by_row(classes) = reduce(vcat, [DT.apply_forest_proba(forest, X[i, :], classes)' for i in 1:n])
+
+        for classes in ([0, 1], [1, 0], [0, 1, 2])
+            expected = by_row(classes)
+            @test DT.apply_forest_proba(forest, X, classes) == expected
+            # The number of threads must not change a single value.
+            for max_threads in (1, 2, 64)
+                @test DT.apply_forest_proba(forest, X, classes; max_threads=max_threads) == expected
+            end
+        end
+        @test all(DT.apply_forest_proba(forest, X, [0, 1, 2])[:, 3] .== 0)
+
+        # String labels
+        slabels = [l == 1 ? "met" : "non" for l in labels]
+        sforest = DT.build_forest(slabels, X, 2, 9, 0.7, 4; rng=50)
+        @test DT.apply_forest_proba(sforest, X, ["met", "non"]) ==
+              reduce(vcat, [DT.apply_forest_proba(sforest, X[i, :], ["met", "non"])' for i in 1:n])
+
+        # A class the forest predicts but the caller did not list is an error, as before.
+        @test_throws KeyError DT.apply_forest_proba(forest, X, [1])
+
+        # No rows in, no rows out.
+        @test size(DT.apply_forest_proba(forest, X[1:0, :], [0, 1])) == (0, 2)
+
+        # Through the classifier API.
+        model = DT.RandomForestClassifier(n_trees=15, max_depth=4, rng=50)
+        DT.fit!(model, X, labels)
+        @test DT.predict_proba(model, X; max_threads=2) == DT.predict_proba(model, X)
+    end
+
+    @testset "apply_forest_proba does not allocate per row" begin
+        DT = Ronin.DecisionTree
+        n = 4000
+        X = Float32[mod(i * (7j + 3) + j * j * i * i, 101) / 101 for i in 1:n, j in 1:4]
+        labels = [X[i, 1] + X[i, 2] > 1 ? 1 : 0 for i in 1:n]
+        forest = DT.build_forest(labels[1:400], X[1:400, :], 2, 11, 0.7, 4; rng=50)
+        DT.apply_forest_proba(forest, X, [0, 1]; max_threads=1)   # compile
+        bytes = @allocated DT.apply_forest_proba(forest, X, [0, 1]; max_threads=1)
+        # The n-by-2 Float64 result is 64 kB; row-by-row bookkeeping used to add megabytes.
+        @test bytes < 4 * n * 2 * sizeof(Float64)
+    end
+
+    @testset "slim_model" begin
+        DT = Ronin.DecisionTree
+        n = 400
+        X = Float32[mod(i * (7j + 3) + j * j * i * i, 101) / 101 for i in 1:n, j in 1:4]
+        labels = [(X[i, 1] + X[i, 2] * X[i, 3] > 0.7f0) ⊻ (i % 7 == 0) ? 1 : 0 for i in 1:n]
+        model = DT.RandomForestClassifier(n_trees=15, max_depth=6, rng=50)
+        DT.fit!(model, X, labels)
+
+        leaf_values(l::DT.Leaf) = length(l.values)
+        leaf_values(nd::DT.Node) = leaf_values(nd.left) + leaf_values(nd.right)
+        stored(m) = sum(leaf_values, m.ensemble.trees)
+
+        slim = Ronin.slim_model(model)
+        @test stored(model) > 0                      # the original is untouched
+        @test stored(slim) == 0
+        @test DT.predict_proba(slim, X) == DT.predict_proba(model, X)
+        @test DT.predict(slim, X) == DT.predict(model, X)
+        @test slim.classes == model.classes
+        @test slim.n_trees == model.n_trees && slim.max_depth == model.max_depth
+        @test typeof(slim.ensemble) == typeof(model.ensemble)
+        @test length(slim.ensemble.trees) == length(model.ensemble.trees)
+
+        # A bare ensemble can be slimmed too.
+        @test DT.apply_forest_proba(Ronin.slim_model(model.ensemble), X, [0, 1]) == DT.predict_proba(model, X)
+
+        dir = mktempdir()
+        src = joinpath(dir, "model.jld2"); dst = joinpath(dir, "slim", "model.jld2")
+        JLD2.jldsave(src; model=model, selected_features=[1, 3], feature_names=["a", "b", "c", "d"])
+        @test Ronin.slim_model_file(src, dst) == dst
+        @test filesize(dst) < filesize(src)
+        loaded = Ronin.load_model_with_metadata(dst, "")
+        @test stored(loaded.model) == 0
+        @test DT.predict_proba(loaded.model, X) == DT.predict_proba(model, X)
+        @test loaded.selected_features == [1, 3]
+        @test loaded.feature_names == ["a", "b", "c", "d"]
+        @test_throws ArgumentError Ronin.slim_model_file(src, src)
+        # Legacy single-object files are handled too.
+        legacy = joinpath(dir, "legacy.jld2"); JLD2.save_object(legacy, model)
+        Ronin.slim_model_file(legacy, joinpath(dir, "legacy_slim.jld2"))
+        @test stored(Ronin.load_model(joinpath(dir, "legacy_slim.jld2"), "")) == 0
+    end
 end
 
 
@@ -1480,6 +1570,35 @@ end
             # Gates near the masked region should have higher isolation
             # (more missing neighbors) compared to the unmasked version
             @test iso_masked[5, 3] >= iso_result[5, 3]
+        end
+
+        rm(cfrad_path)
+    end
+
+    @testset "compute_convolution_features is the same for any thread count" begin
+        cfrad_path = joinpath(test_scratchspace, "test_conv_threads.nc")
+        create_test_cfrad(cfrad_path; range_dim=24, time_dim=18, seed=7)
+
+        NCDataset(cfrad_path) do ds
+            bank = Ronin.build_kernel_bank([3, 5])
+            valid_mask = trues(24, 18); valid_mask[3:5, 2] .= false; valid_mask[20, :] .= false
+            met_mask = [isodd(i + j) || i > 12 for i in 1:24, j in 1:18]
+            run(n) = Ronin.compute_convolution_features(ds, ["DBZ", "VEL", "ISO(DBZ)"], bank, valid_mask, "NCP";
+                masked_conv_variables = ["DBZ", "VEL"], masked_conv_kernel_bank = Ronin.build_kernel_bank([3]),
+                masked_conv_threshold = 0.1f0, met_prob_mask = met_mask, max_threads = n)
+
+            X1, names1 = run(1)
+            @test size(X1, 2) == 3 * length(bank) * 2 + 2 * length(Ronin.build_kernel_bank([3])) * 2 + 4
+            for n in (2, 4, 64)
+                Xn, namesn = run(n)
+                @test isequal(Xn, X1)
+                @test namesn == names1
+            end
+            # The default (all available threads) is the same too.
+            Xd, namesd = Ronin.compute_convolution_features(ds, ["DBZ", "VEL", "ISO(DBZ)"], bank, valid_mask, "NCP";
+                masked_conv_variables = ["DBZ", "VEL"], masked_conv_kernel_bank = Ronin.build_kernel_bank([3]),
+                masked_conv_threshold = 0.1f0, met_prob_mask = met_mask)
+            @test isequal(Xd, X1) && namesd == names1
         end
 
         rm(cfrad_path)
